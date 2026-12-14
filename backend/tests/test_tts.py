@@ -7,6 +7,7 @@ receives and returns (or fails with) whatever each test needs.
 import asyncio
 import contextlib
 import gc
+import time
 from types import SimpleNamespace
 
 import httpx
@@ -109,6 +110,9 @@ def use_fake(service, **kwargs) -> FakeTextToSpeech:
         pytest.param("**Bans** first [2], then picks.", "Bans first, then picks.", id="bold-cited"),
         pytest.param("Hello   world", "Hello world", id="extra-spaces"),
         pytest.param("a\n\n\nb", "a\nb", id="empty-lines"),
+        pytest.param("*2 * 3 makes 6*", "2 * 3 makes 6", id="italic-with-a-spaced-star"),
+        pytest.param("_my_team wins_", "my_team wins", id="italic-with-snake-case"),
+        pytest.param("__my_team wins__", "my_team wins", id="bold-with-snake-case"),
     ],
 )
 def test_clean_text_strips_markdown(markdown, expected):
@@ -149,6 +153,32 @@ def test_clean_text_drops_html_tags():
     assert "Line one" in result
     assert "Line two" in result
     assert "oneLine" not in result  # the two parts must not be glued together
+
+
+# The longest text /tts accepts (TTSRequest), so the worst anyone can send.
+LONGEST_REQUEST = 20_000
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("\n" * LONGEST_REQUEST, id="blank-lines"),
+        pytest.param(" \n" * (LONGEST_REQUEST // 2), id="lines-of-spaces"),
+        pytest.param(" " * 10_000 + "-" * 9_999 + "x", id="spaces-then-dashes"),
+        pytest.param("*a " * (LONGEST_REQUEST // 3), id="unclosed-stars"),
+        pytest.param("_a " * (LONGEST_REQUEST // 3), id="unclosed-underscores"),
+        pytest.param("__a " * (LONGEST_REQUEST // 4), id="unclosed-double-underscores"),
+        pytest.param("[" * LONGEST_REQUEST, id="unclosed-brackets"),
+        pytest.param("![" * (LONGEST_REQUEST // 2), id="unclosed-image-brackets"),
+    ],
+)
+def test_cleaning_stays_fast_on_hostile_text(text):
+    """Anyone can send one: while the text is cleaned, the server answers nobody else."""
+    start = time.perf_counter()
+    clean_text_for_speech(text)
+    # A few milliseconds when the time grows with the length, seconds or more when it grows
+    # with its square or cube: the limit is far from both, so a slow machine cannot fail it.
+    assert time.perf_counter() - start < 1
 
 
 # ---- Input limits ----
