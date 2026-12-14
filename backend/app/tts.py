@@ -70,26 +70,34 @@ def clean_text_for_speech(text: str) -> str:
     then inline markup. Line breaks are kept, because the voice reads them as pauses.
     """
     text = strip_citations(text)  # "[1]" would be read aloud as "one"
+    # The text comes from anyone, so every pattern must take a time that grows with the
+    # length, not with its square: while one runs, the server answers nobody else.
+    # Line patterns use [^\S\n], any space but a line break, rather than \s, which also
+    # matches line breaks and so runs on over all the following lines.
     # Blocks
     text = re.sub(r"```.*?```", "", text, flags=re.DOTALL)  # drop code blocks entirely
     text = re.sub(r"```.*", "", text, flags=re.DOTALL)  # unclosed block: drop to the end
-    text = re.sub(r"^\s*([-*_]\s*){3,}$", "", text, flags=re.MULTILINE)  # --- or *** rules
-    text = re.sub(r"^\s*\|?[\s:|-]*-[\s:|-]*$", "", text, flags=re.MULTILINE)  # table separators
+    text = re.sub(r"^[^\S\n]*(?:[-*_][^\S\n]*){3,}$", "", text, flags=re.MULTILINE)  # --- or ***
+    # Table separators: lines of spaces, |, : and -, with at least one -.
+    text = re.sub(r"^(?=[^-\n]*-)(?:[^\S\n]|[:|-])+$", "", text, flags=re.MULTILINE)
     # Markers at the start of a line
-    text = re.sub(r"^\s*>\s*", "", text, flags=re.MULTILINE)  # > blockquotes
-    text = re.sub(r"^\s*#+\s*", "", text, flags=re.MULTILINE)  # headings
-    text = re.sub(r"^\s*[-*+]\s+", "", text, flags=re.MULTILINE)  # list markers
-    # Inline markup
-    text = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", text)  # ![alt](url) → alt (before links)
-    text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)  # [text](url) → text
+    text = re.sub(r"^[^\S\n]*>[^\S\n]*", "", text, flags=re.MULTILINE)  # > blockquotes
+    text = re.sub(r"^[^\S\n]*#+[^\S\n]*", "", text, flags=re.MULTILINE)  # headings
+    text = re.sub(r"^[^\S\n]*[-*+](?:[^\S\n]+|$)", "", text, flags=re.MULTILINE)  # list markers
+    # Inline markup. Link text holds no [, so an unclosed [ is given up at the next one.
+    text = re.sub(r"!\[([^\[\]]*)\]\([^)]*\)", r"\1", text)  # ![alt](url) → alt (before links)
+    text = re.sub(r"\[([^\[\]]+)\]\([^)]*\)", r"\1", text)  # [text](url) → text
     text = re.sub(r"https?://\S+", "", text)  # bare URLs (after links), else spelled out
     text = re.sub(r"</?[a-zA-Z][^>]*>", " ", text)  # <br> and other HTML tags, as a space
+    # Every ** can close a bold, so that search stops at the next one without help.
     text = re.sub(r"\*\*(.+?)\*\*", r"\1", text)  # **bold** → bold
-    # Emphasis must touch its markers: *word* is italic, the * in 2 * 3 is not.
-    text = re.sub(r"\*(?=\S)(.+?)(?<=\S)\*", r"\1", text)  # *italic* → italic
-    # No letter just outside the markers, so snake_case names are left alone.
-    text = re.sub(r"(?<!\w)__(.+?)__(?!\w)", r"\1", text)  # __bold__ → bold
-    text = re.sub(r"(?<!\w)_(.+?)_(?!\w)", r"\1", text)  # _italic_ → italic
+    # Emphasis must touch its markers: *word* is italic, the * in 2 * 3 is not. Inside, a *
+    # is allowed only with spaces around it, so an unclosed * is given up at the next one.
+    text = re.sub(r"\*(?=\S)((?:[^*\n]|(?<=\s)\*(?=\s))+?)(?<=\S)\*", r"\1", text)  # *italic*
+    # No letter just outside the markers, so snake_case names are left alone. Inside, a _
+    # is allowed only between letters, as in my_team, for the same reason as the * above.
+    text = re.sub(r"(?<!\w)__((?:[^_\n]|(?<=\w)_(?=\w))+?)__(?!\w)", r"\1", text)  # __bold__
+    text = re.sub(r"(?<!\w)_((?:[^_\n]|(?<=\w)_(?=\w))+?)_(?!\w)", r"\1", text)  # _italic_
     text = re.sub(r"~~(.+?)~~", r"\1", text)  # ~~strikethrough~~ → text
     text = re.sub(r"`([^`]+)`", r"\1", text)  # `code` → code
     text = text.replace("|", " ")  # table cell borders
