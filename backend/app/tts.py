@@ -72,17 +72,18 @@ def clean_text_for_speech(text: str) -> str:
     text = strip_citations(text)  # "[1]" would be read aloud as "one"
     # The text comes from anyone, so every pattern must take a time that grows with the
     # length, not with its square: while one runs, the server answers nobody else.
-    # Line patterns use [ \t] rather than \s, which also matches line breaks.
+    # Line patterns use [^\S\n], any space but a line break, rather than \s, which also
+    # matches line breaks and so runs on over all the following lines.
     # Blocks
     text = re.sub(r"```.*?```", "", text, flags=re.DOTALL)  # drop code blocks entirely
     text = re.sub(r"```.*", "", text, flags=re.DOTALL)  # unclosed block: drop to the end
-    text = re.sub(r"^[ \t]*(?:[-*_][ \t]*){3,}$", "", text, flags=re.MULTILINE)  # --- or ***
+    text = re.sub(r"^[^\S\n]*(?:[-*_][^\S\n]*){3,}$", "", text, flags=re.MULTILINE)  # --- or ***
     # Table separators: lines of spaces, |, : and -, with at least one -.
-    text = re.sub(r"^(?=[ \t:|]*-)[ \t:|-]+$", "", text, flags=re.MULTILINE)
+    text = re.sub(r"^(?=[^-\n]*-)(?:[^\S\n]|[:|-])+$", "", text, flags=re.MULTILINE)
     # Markers at the start of a line
-    text = re.sub(r"^[ \t]*>[ \t]*", "", text, flags=re.MULTILINE)  # > blockquotes
-    text = re.sub(r"^[ \t]*#+[ \t]*", "", text, flags=re.MULTILINE)  # headings
-    text = re.sub(r"^[ \t]*[-*+](?:[ \t]+|$)", "", text, flags=re.MULTILINE)  # list markers
+    text = re.sub(r"^[^\S\n]*>[^\S\n]*", "", text, flags=re.MULTILINE)  # > blockquotes
+    text = re.sub(r"^[^\S\n]*#+[^\S\n]*", "", text, flags=re.MULTILINE)  # headings
+    text = re.sub(r"^[^\S\n]*[-*+](?:[^\S\n]+|$)", "", text, flags=re.MULTILINE)  # list markers
     # Inline markup. Link text holds no [, so an unclosed [ is given up at the next one.
     text = re.sub(r"!\[([^\[\]]*)\]\([^)]*\)", r"\1", text)  # ![alt](url) → alt (before links)
     text = re.sub(r"\[([^\[\]]+)\]\([^)]*\)", r"\1", text)  # [text](url) → text

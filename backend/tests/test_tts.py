@@ -113,6 +113,13 @@ def use_fake(service, **kwargs) -> FakeTextToSpeech:
         pytest.param("*2 * 3 makes 6*", "2 * 3 makes 6", id="italic-with-a-spaced-star"),
         pytest.param("_my_team wins_", "my_team wins", id="italic-with-snake-case"),
         pytest.param("__my_team wins__", "my_team wins", id="bold-with-snake-case"),
+        pytest.param("Hi\r\n---\r\nBye", "Hi\nBye", id="windows-line-breaks"),
+        pytest.param(
+            "| Team | Score |\r\n|---|---|\r\n| Amnesia | 3 |",
+            "Team Score\nAmnesia 3",
+            id="windows-table",
+        ),
+        pytest.param("\u00a0- one\n\u00a0> two", "one\ntwo", id="non-breaking-spaces"),
     ],
 )
 def test_clean_text_strips_markdown(markdown, expected):
