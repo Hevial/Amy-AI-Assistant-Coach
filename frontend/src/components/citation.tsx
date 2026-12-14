@@ -19,9 +19,10 @@ function excerpt(text: string) {
     : flat
 }
 
-/** One cited document: its number, with a preview of the document on hover. */
+/** One cited section: its number, with its file, section and text on hover. */
 function CitationChip({ id, source }: { id: number; source: SourceNode }) {
   const name = source.file_name ?? source.title ?? `Document ${id}`
+  const label = source.section ? `${name}, ${source.section}` : name
   return (
     <HoverCard>
       <HoverCardTrigger
@@ -29,16 +30,23 @@ function CitationChip({ id, source }: { id: number; source: SourceNode }) {
           <Badge
             variant="secondary"
             render={<button type="button" />}
-            aria-label={`Source ${id}: ${name}`}
+            aria-label={`Source ${id}: ${label}`}
           />
         }
       >
         {id}
       </HoverCardTrigger>
       <HoverCardContent side="top" className="flex flex-col gap-2">
-        <span className="flex min-w-0 items-center gap-2 font-medium">
-          <FileText className="size-4 shrink-0 text-muted-foreground" />
-          <span className="truncate">{name}</span>
+        <span className="flex min-w-0 flex-col">
+          <span className="flex min-w-0 items-center gap-2 font-medium">
+            <FileText className="size-4 shrink-0 text-muted-foreground" />
+            <span className="truncate">{name}</span>
+          </span>
+          {source.section && (
+            <span className="truncate text-xs text-muted-foreground">
+              {source.section}
+            </span>
+          )}
         </span>
         <span className="text-muted-foreground">{excerpt(source.text)}</span>
       </HoverCardContent>

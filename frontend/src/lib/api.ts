@@ -20,6 +20,8 @@ export interface SourceNode {
   id?: number | null
   text: string
   file_name?: string
+  /** The section of the file, as its headings, e.g. "Rules › Map Veto". */
+  section?: string | null
   url?: string
   title?: string
   score?: number
