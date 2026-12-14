@@ -90,6 +90,8 @@ The `backend/data/samples/` directory ships with sample rulebooks and patch note
 uv run python -m scripts.ingest
 ```
 
+Markdown files are cut at their headings, so every section is searched and cited on its own. Run it with `--clear` every time: without it, the documents already indexed are added again.
+
 ### 4. Start the Application
 
 Start the backend and frontend in two separate terminal windows.

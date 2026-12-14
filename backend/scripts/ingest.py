@@ -26,7 +26,6 @@ from llama_index.core import (
     StorageContext,
     VectorStoreIndex,
 )
-from llama_index.core.node_parser import SentenceSplitter
 from llama_index.embeddings.google_genai import GoogleGenAIEmbedding
 from llama_index.vector_stores.chroma import ChromaVectorStore
 
@@ -35,6 +34,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from app.config import settings
+from app.sections import split_into_sections
 
 # ---------------------------------------------------------------------------
 # Logging
@@ -84,8 +84,8 @@ def run_ingestion(clear: bool = False) -> None:
     """Execute the full ingestion pipeline.
 
     Steps:
-        1. Configure the embedding model (Google Gemini text-embedding-004).
-        2. Load documents from the data directory.
+        1. Configure the embedding model.
+        2. Load documents from the data directory and cut them into sections.
         3. Initialize ChromaDB with persistent storage.
         4. Optionally clear the existing collection.
         5. Build the VectorStoreIndex and persist embeddings.
@@ -101,10 +101,6 @@ def run_ingestion(clear: bool = False) -> None:
         model_name=settings.embedding_model,
         api_key=settings.google_api_key,
     )
-    Settings.node_parser = SentenceSplitter(
-        chunk_size=settings.chunk_size,
-        chunk_overlap=settings.chunk_overlap,
-    )
 
     # ---- Step 2: Load documents ----
     logger.info("Loading documents from '%s'...", settings.data_dir)
@@ -114,6 +110,8 @@ def run_ingestion(clear: bool = False) -> None:
         filename_as_id=True,
     ).load_data()
     logger.info("Loaded %d document(s).", len(documents))
+    nodes = split_into_sections(documents, settings.chunk_size, settings.chunk_overlap)
+    logger.info("Cut them into %d section chunk(s).", len(nodes))
 
     # ---- Step 3: Initialize ChromaDB ----
     chroma_db_path = Path(settings.chroma_db_dir)
@@ -132,15 +130,15 @@ def run_ingestion(clear: bool = False) -> None:
 
     # ---- Step 5: Build the index (this generates embeddings) ----
     logger.info("Building vector index — generating embeddings...")
-    index = VectorStoreIndex.from_documents(
-        documents,
+    VectorStoreIndex(
+        nodes,
         storage_context=storage_context,
         show_progress=True,
     )
 
     # ---- Report results ----
     elapsed = time.perf_counter() - start_time
-    node_count = len(index.docstore.docs)
+    node_count = len(nodes)
     logger.info(
         "Ingestion complete: %d chunks indexed in %.2fs.",
         node_count,
