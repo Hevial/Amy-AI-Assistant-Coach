@@ -78,6 +78,10 @@ class SourceNode(BaseModel):
     )
     text: str = Field(..., description="The text content or snippet of the retrieved chunk.")
     file_name: str | None = Field(default=None, description="The source file name (if document).")
+    section: str | None = Field(
+        default=None,
+        description="The section of the file, as its headings, e.g. 'Rules › Map Veto' (if any).",
+    )
     url: str | None = Field(default=None, description="The source URL (if web search).")
     title: str | None = Field(default=None, description="Title of the web page or document.")
     score: float | None = Field(default=None, description="Similarity score of the chunk.")

@@ -35,7 +35,13 @@ def test_query_without_engine():
     assert "Query engine is not initialized" in response.json()["detail"]
 
 
-RULES = {"number": 1, "text": "Bans happen before picks.", "file_name": "rules.md", "score": 0.9}
+RULES = {
+    "number": 1,
+    "text": "Bans happen before picks.",
+    "file_name": "rules.md",
+    "section": "1. Format › 1.4 Map Veto",
+    "score": 0.9,
+}
 PATCH = {"number": 2, "text": "Timers were reduced.", "file_name": "patch.md", "score": 0.7}
 WEB = {"title": "Patch notes", "url": "https://example.com/patch"}
 
@@ -108,6 +114,7 @@ def test_query_returns_the_answer_and_its_sources(fake_engine):
     assert data["answer"] == "Bans come first [1]."
     assert [s["source_type"] for s in data["sources"]] == ["document", "web"]
     assert data["sources"][0]["file_name"] == "rules.md"
+    assert data["sources"][0]["section"] == "1. Format › 1.4 Map Veto"
     # The id matches the [1] in the answer.
     assert data["sources"][0]["id"] == 1
     assert data["sources"][1]["url"] == "https://example.com/patch"
@@ -220,7 +227,10 @@ def test_stream_sends_sources_then_the_text_then_done(fake_engine):
     assert [name for name, _ in events] == ["sources", "delta", "delta", "done"]
 
     sources = events[0][1]["sources"]
-    assert [(s["id"], s["file_name"]) for s in sources] == [(1, "rules.md"), (2, "patch.md")]
+    assert [(s["id"], s["file_name"], s["section"]) for s in sources] == [
+        (1, "rules.md", "1. Format › 1.4 Map Veto"),
+        (2, "patch.md", None),
+    ]
     assert "".join(data["text"] for name, data in events if name == "delta") == (
         "Bans come first [1]."
     )

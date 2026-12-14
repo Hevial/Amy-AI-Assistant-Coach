@@ -25,8 +25,8 @@ Built with **FastAPI**, **LlamaIndex**, **React (Vite)**, and **Google Gemini**.
 ## Features
 
 - **Retrieval-Augmented Generation (RAG)** — Answers questions based strictly on the team's internal documents stored in a persistent vector database.
-- **Source Citations** — Every answer includes exact references to the source files, making it easy to verify information.
-- **Conversation Memory** - Follow-up questions work: the last exchanges of the chat are sent with each question, and the server keeps no conversation.
+- **Source Citations** - Markdown files are indexed one section at a time, so a citation names the file and the section it comes from.
+- **Conversation Memory** - Follow-up questions work: the last exchanges of the chat are sent with each question, a second search with the latest questions finds the passages they refer to, and the server keeps no conversation.
 - **Web & Deep Search Grounding** — Integrated UI toggles for live Google Search grounding and Deep Search (`top_k=15`) for extensive research.
 - **Esports-Tuned System Prompt** — The assistant is configured to behave as a professional esports coach: precise, direct, and scoped exclusively to the gaming domain.
 - **Read Aloud** — Any answer can be played as speech with ElevenLabs text-to-speech. Markdown is stripped before synthesis, and repeated answers are served from an in-memory cache. Optional: the button appears only when the backend has it enabled.

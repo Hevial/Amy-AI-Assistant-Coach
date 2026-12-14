@@ -26,9 +26,20 @@ def gemini_error(code: int, status: str, message: str = "provider detail"):
     return error_class(code, {"error": {"code": code, "message": message, "status": status}})
 
 
-def chunk(file_name: str, text: str, score: float = 0.5):
+def chunk(
+    file_name: str,
+    text: str,
+    score: float = 0.5,
+    section: str | None = None,
+    section_id: str | None = None,
+):
     """A retrieved chunk, as the LlamaIndex retriever returns it."""
-    return SimpleNamespace(text=text, metadata={"file_name": file_name}, score=score)
+    metadata = {"file_name": file_name}
+    if section:
+        metadata["section"] = section
+    if section_id:
+        metadata["section_id"] = section_id
+    return SimpleNamespace(node_id=f"{file_name}:{text}", text=text, metadata=metadata, score=score)
 
 
 def piece(text: str | None, web: list[tuple[str, str]] | None = None):
@@ -44,13 +55,16 @@ def piece(text: str | None, web: list[tuple[str, str]] | None = None):
 class FakeRetriever:
     """Stands in for the LlamaIndex retriever, which embeds the question with Gemini."""
 
-    def __init__(self, error=None, nodes=None):
+    def __init__(self, error=None, nodes=None, barrier=None):
         self.error = error
         self.nodes = nodes or []
+        self.barrier = barrier
         self.questions = []
 
     def retrieve(self, question):
         self.questions.append(question)
+        if self.barrier:
+            self.barrier.wait()  # passes only when the other search is running too
         if self.error:
             raise self.error
         return self.nodes
@@ -80,10 +94,11 @@ class FakeModels:
 
 
 def make_engine(
-    retrieval_error=None, generation_error=None, nodes=None, **model_options
+    retrieval_error=None, generation_error=None, nodes=None, history_nodes=None, **model_options
 ) -> HybridRAGEngine:
     engine = HybridRAGEngine.__new__(HybridRAGEngine)
     engine.retriever = FakeRetriever(retrieval_error, nodes)
+    engine.history_retriever = FakeRetriever(None, history_nodes)
     engine.ai_client = SimpleNamespace(models=FakeModels(generation_error, **model_options))
     return engine
 
@@ -186,13 +201,13 @@ def test_stream_collects_web_sources_once_each():
 # ---- Citations ----
 
 
-def test_chunks_of_the_same_file_share_one_number():
-    """One number per file: [1] always means the same file, which is listed once."""
+def test_chunks_of_the_same_section_share_one_number():
+    """A long section is cut into chunks: [1] still means that one section."""
     engine = make_engine(
         nodes=[
-            chunk("rules.md", "Bans first.", 0.9),
+            chunk("rules.md", "Bans first.", 0.9, "Veto"),
             chunk("patch.md", "Timers changed.", 0.8),
-            chunk("rules.md", "Picks second.", 0.7),
+            chunk("rules.md", "Picks second.", 0.7, "Veto"),
         ]
     )
     answer = engine.stream("What comes first?")
@@ -205,9 +220,66 @@ def test_chunks_of_the_same_file_share_one_number():
     assert answer.sources[0]["text"] == "Bans first."
     assert answer.sources[0]["score"] == 0.9
     [(_, prompt)] = sent_turns(engine)
-    assert prompt.count("[1] (File: rules.md)") == 1
+    assert prompt.count("[1] (File: rules.md, Section: Veto)") == 1
     assert "[2] (File: patch.md)" in prompt
     assert prompt.index("Bans first.") < prompt.index("Picks second.") < prompt.index("[2]")
+
+
+def test_sections_of_the_same_file_get_their_own_numbers():
+    """A citation leads to the passage used, not just to its file."""
+    engine = make_engine(
+        nodes=[
+            chunk("rules.md", "Bans first.", 0.9, "Bans"),
+            chunk("patch.md", "Timers changed.", 0.8),
+            chunk("rules.md", "Picks second.", 0.7, "Picks"),
+        ]
+    )
+    answer = engine.stream("What comes first?")
+
+    assert [(s["number"], s["file_name"], s["section"]) for s in answer.sources] == [
+        (1, "rules.md", "Bans"),
+        (2, "patch.md", None),
+        (3, "rules.md", "Picks"),
+    ]
+    [(_, prompt)] = sent_turns(engine)
+    assert "[1] (File: rules.md, Section: Bans)" in prompt
+    assert "[2] (File: patch.md)" in prompt
+    assert "[3] (File: rules.md, Section: Picks)" in prompt
+
+
+def test_the_shown_text_leaves_out_the_heading():
+    """The section name is shown apart, so the excerpt starts with what the section says."""
+    engine = make_engine(nodes=[chunk("rules.md", "### 1.4 Map Veto\nTeam A bans.", 0.9, "Veto")])
+    answer = engine.stream("Who bans first?")
+
+    assert answer.sources[0]["text"] == "Team A bans."
+    [(_, prompt)] = sent_turns(engine)
+    assert "### 1.4 Map Veto\nTeam A bans." in prompt
+
+
+def test_sections_with_the_same_name_keep_their_own_numbers():
+    """Two "### Jett" in one file, under Buffs and under Nerfs, are not one passage."""
+    engine = make_engine(
+        nodes=[
+            chunk("patch.md", "Faster.", 0.9, "Jett", section_id="a"),
+            chunk("patch.md", "Slower.", 0.8, "Jett", section_id="b"),
+        ]
+    )
+    answer = engine.stream("What changed for Jett?")
+    assert [(s["number"], s["text"]) for s in answer.sources] == [(1, "Faster."), (2, "Slower.")]
+
+
+def test_a_hash_without_a_space_is_not_a_heading():
+    engine = make_engine(nodes=[chunk("notes.txt", "#1 seed picks first.\nThen the rest.")])
+    answer = engine.stream("Who picks first?")
+    assert answer.sources[0]["text"] == "#1 seed picks first.\nThen the rest."
+
+
+def test_a_section_with_nothing_but_its_heading_shows_the_heading():
+    """In the patch notes, "## Release Date: August 5, 2026" is followed only by a rule."""
+    engine = make_engine(nodes=[chunk("patch.md", "## Release Date: August 5\n\n---", 0.9)])
+    answer = engine.stream("When is the patch out?")
+    assert answer.sources[0]["text"] == "Release Date: August 5"
 
 
 def test_prompt_says_when_no_documents_were_found():
@@ -309,10 +381,66 @@ def test_query_sends_the_history_too():
     assert sent_turns(engine)[:2] == [("user", "Q1"), ("model", "A1")]
 
 
-def test_the_document_search_uses_only_the_current_question():
+def test_without_history_there_is_one_search():
     engine = make_engine()
-    engine.stream("Now?", history=exchanges(("Q1", "A1")))
+    engine.stream("Now?")
     assert engine.retriever.questions == ["Now?"]
+    assert engine.history_retriever.questions == []
+
+
+def test_a_follow_up_also_searches_with_the_last_questions():
+    """A follow-up like "and in the playoffs?" finds little alone: the last questions help."""
+    engine = make_engine()
+    engine.stream("Now?", history=exchanges(("Q1", "A1"), ("Q2", "A2"), ("Q3", "A3")))
+    assert engine.retriever.questions == ["Now?"]
+    assert engine.history_retriever.questions == ["Q2\nQ3\nNow?"]
+
+
+def test_results_of_the_second_search_come_after_and_only_once():
+    a, b, c = chunk("a.md", "A"), chunk("b.md", "B"), chunk("c.md", "C")
+    engine = make_engine(nodes=[a, b], history_nodes=[b, c])
+    answer = engine.stream("Now?", history=exchanges(("Q1", "A1")))
+    assert [s["file_name"] for s in answer.sources] == ["a.md", "b.md", "c.md"]
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_blank_past_questions_are_not_searched(blank):
+    engine = make_engine()
+    engine.stream("Now?", history=exchanges((blank, "A1")))
+    assert engine.history_retriever.questions == []
+
+
+def test_long_past_questions_are_cut_for_the_search():
+    engine = make_engine()
+    long_question = "x" * (engine_module.MAX_HISTORY_TEXT_CHARS + 100)
+    engine.stream("Now?", history=exchanges((long_question, "A1")))
+    [searched] = engine.history_retriever.questions
+    assert searched == "x" * engine_module.MAX_HISTORY_TEXT_CHARS + "\nNow?"
+
+
+def test_a_failing_second_search_is_left_out(caplog):
+    """It only adds to the question's own search: without it, the answer still comes."""
+    engine = make_engine(nodes=[chunk("rules.md", "Bans first.")])
+    engine.history_retriever = FakeRetriever(error=gemini_error(503, "UNAVAILABLE"))
+    with caplog.at_level("WARNING", logger="app.engine"):
+        answer = engine.stream("Now?", history=exchanges(("Q1", "A1")))
+    assert [s["file_name"] for s in answer.sources] == ["rules.md"]
+    assert "".join(answer) == "An answer."
+    assert "second search" in caplog.text
+
+
+def test_a_failing_first_search_still_fails_the_answer():
+    engine = make_engine(retrieval_error=gemini_error(503, "UNAVAILABLE"))
+    with pytest.raises(LLMBusyError):
+        engine.stream("Now?", history=exchanges(("Q1", "A1")))
+
+
+def test_the_two_searches_run_at_the_same_time():
+    """Each search waits for an embedding: one after the other would double the wait."""
+    engine = make_engine()
+    barrier = threading.Barrier(2, timeout=2)
+    engine.retriever.barrier = engine.history_retriever.barrier = barrier
+    engine.stream("Now?", history=exchanges(("Q1", "A1")))
 
 
 def test_the_log_counts_past_exchanges_without_their_text(caplog):
