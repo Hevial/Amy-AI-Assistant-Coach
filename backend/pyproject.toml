@@ -28,6 +28,11 @@ dev = [
 ]
 
 [tool.uv]
+# Copy packages out of the uv cache instead of hard-linking them, everywhere uv installs
+# (CI, Cloud Build, local): NLTK refuses to open a data file that has more than one link,
+# and LlamaIndex reads its NLTK data whenever it splits a long section into sentences.
+link-mode = "copy"
+
 # Transitive dependencies of chromadb that this app never uses, left out to keep the
 # image small (about 200 MB uncompressed together). Re-check after upgrading chromadb:
 # the tests, the ingest step and a real query must still work.

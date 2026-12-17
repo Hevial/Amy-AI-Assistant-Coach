@@ -7,6 +7,7 @@ retrieval (ChromaDB + LlamaIndex) with live web search grounding (Google GenAI).
 
 import logging
 from collections.abc import Generator, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,7 @@ from llama_index.vector_stores.chroma import ChromaVectorStore
 from app.citations import cited_numbers, strip_citations
 from app.config import settings
 from app.models import Exchange
+from app.sections import heading_of
 
 logger = logging.getLogger(__name__)
 
@@ -41,11 +43,12 @@ about tournament rules, game mechanics, patch notes, and team strategy.
    Esports, or Amnesia's tools (e.g., game config files, Riot API scripts). 
    Politely decline all generic coding requests (e.g., building an e-commerce site)
    or unrelated topics.
-2. **Citations:** The internal documents are numbered, like `[1] (File: rules.md)`.
+2. **Citations:** The internal documents are numbered by section, like
+   `[1] (File: rules.md, Section: Map Veto)`; one file can have several numbers.
    Right after each sentence that uses an internal document, cite it with its number
    in square brackets, like `[1]`; for several documents write `[1][3]`. Only use the
-   numbers of the documents provided. Never write file names or the word "Doc" in your
-   answer, and do not add a list of sources at the end: the app shows them.
+   numbers of the documents provided. Never write file names, section names or the word
+   "Doc" in your answer, and do not add a list of sources at the end: the app shows them.
 3. **Stay within the provided context or Search.** Your sources are the provided internal
    documents and this conversation: what the user told you and what you already answered.
    If the information is in neither and you have access to Google Search, use it to find
@@ -78,6 +81,12 @@ EMBEDDING_TIMEOUT_SECONDS = 10
 # each past question and each past answer (Amy's longest answers are about 4000 characters).
 MAX_HISTORY_EXCHANGES = 5
 MAX_HISTORY_TEXT_CHARS = 8000
+
+# A follow-up such as "and in the playoffs?" finds little on its own, so a second search
+# adds the last questions to it. It adds a few sections only: the question's own search
+# still decides most of them, so a question on a new topic finds that topic.
+HISTORY_SEARCH_QUESTIONS = 2
+HISTORY_SEARCH_TOP_K = 3
 
 
 class LLMBusyError(Exception):
@@ -134,24 +143,56 @@ def make_embed_model() -> GoogleGenAIEmbedding:
     )
 
 
-def number_documents(nodes: list[Any]) -> list[dict[str, Any]]:
-    """Group the retrieved chunks by file and number the files from 1, best match first.
+def _without_heading(text: str) -> str:
+    """The text without its first line when that line is a Markdown heading.
 
-    One number per file, not per chunk: the [1] in the answer, its chip and its line in the
-    source list then all mean the same file, and the same file never appears twice.
-    Each document keeps all its chunks (for the prompt) and its best chunk's text, score
-    and metadata (to show the user).
+    When nothing else has words, as with a heading followed only by a --- rule, the
+    heading itself is what the section says, so it is kept, without its # signs.
     """
-    documents: dict[str, dict[str, Any]] = {}
+    first_line, _, rest = text.partition("\n")
+    heading = heading_of(first_line)
+    if heading is None:
+        return text
+    if any(character.isalnum() for character in rest):
+        return rest.strip()
+    return heading
+
+
+def history_search_text(history: Sequence[Exchange], question: str) -> str | None:
+    """The text of the second search: the last past questions, then the current one.
+
+    None when no past question has any text, so there is nothing to add.
+    """
+    past = [exchange.question.strip()[:MAX_HISTORY_TEXT_CHARS] for exchange in history]
+    past = [text for text in past if text][-HISTORY_SEARCH_QUESTIONS:]
+    if not past:
+        return None
+    return "\n".join([*past, question])
+
+
+def number_documents(nodes: list[Any]) -> list[dict[str, Any]]:
+    """Group the retrieved chunks by section and number the sections from 1, best match first.
+
+    One number per section, not per chunk: a long section is cut into chunks, and the [1]
+    in the answer, its chip and its line in the source list must all mean the same passage.
+    Each section keeps all its chunks (for the prompt) and its best chunk's text, without
+    its heading, score and metadata (to show the user).
+    """
+    documents: dict[Any, dict[str, Any]] = {}
     for node in nodes:
         file_name = node.metadata.get("file_name", "Unknown")
-        document = documents.get(file_name)
+        section = node.metadata.get("section")
+        # Two sections can share a name (a "### Jett" under Buffs and under Nerfs): the id
+        # tells them apart. Without one, the file and the section name have to do.
+        key = node.metadata.get("section_id") or (file_name, section)
+        document = documents.get(key)
         if document is None:
             # The retriever returns the best matches first, so the first chunk is the best.
-            document = documents[file_name] = {
+            document = documents[key] = {
                 "number": len(documents) + 1,
                 "file_name": file_name,
-                "text": node.text,
+                "section": section,
+                "text": _without_heading(node.text),
                 "score": node.score,
                 "metadata": node.metadata,
                 "chunks": [],
@@ -160,14 +201,19 @@ def number_documents(nodes: list[Any]) -> list[dict[str, Any]]:
     return list(documents.values())
 
 
+def _label(document: dict[str, Any]) -> str:
+    """How the prompt names a source: its number, file and section."""
+    where = f"File: {document['file_name']}"
+    if document["section"]:
+        where += f", Section: {document['section']}"
+    return f"[{document['number']}] ({where})"
+
+
 def build_prompt(question: str, documents: list[dict[str, Any]]) -> str:
-    """The user's question followed by the numbered documents the answer can cite."""
+    """The user's question followed by the numbered sections the answer can cite."""
     if not documents:
         return f"User Question: {question}\n\nInternal Knowledge Base: (None available)"
-    context = "".join(
-        f"[{d['number']}] (File: {d['file_name']})\n" + "\n\n".join(d["chunks"]) + "\n\n"
-        for d in documents
-    )
+    context = "".join(_label(d) + "\n" + "\n\n".join(d["chunks"]) + "\n\n" for d in documents)
     return f"User Question: {question}\n\nInternal Knowledge Base:\n{context}{CITATION_REMINDER}"
 
 
@@ -287,9 +333,35 @@ class HybridRAGEngine:
             embed_model=self.embed_model,
         )
         self.retriever = self.index.as_retriever(similarity_top_k=settings.similarity_top_k)
+        self.history_retriever = self.index.as_retriever(similarity_top_k=HISTORY_SEARCH_TOP_K)
 
         logger.info("Configuring Google GenAI Client...")
         self.ai_client = make_gemini_client()
+
+    def _search(self, retriever: Any, question: str, history: Sequence[Exchange]) -> list[Any]:
+        """The question's own search, then what the search with the last questions adds."""
+        history_text = history_search_text(history, question)
+        if history_text is None:
+            # The search embeds the question with Gemini, so it can fail like the answer call.
+            with _map_gemini_errors():
+                return retriever.retrieve(question)
+        # Both wait for an embedding: run them at the same time, not one after the other.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            own = pool.submit(retriever.retrieve, question)
+            related = pool.submit(self.history_retriever.retrieve, history_text)
+            with _map_gemini_errors():
+                nodes = own.result()
+            try:
+                more = related.result()
+            except Exception as error:  # noqa: BLE001
+                # It only adds to the question's own search: whatever went wrong, answer
+                # without it rather than fail an answer whose documents were found.
+                logger.warning(
+                    "The second search failed (%s), answering without it.", type(error).__name__
+                )
+                more = []
+        seen = {node.node_id for node in nodes}
+        return nodes + [node for node in more if node.node_id not in seen]
 
     def stream(
         self,
@@ -310,7 +382,7 @@ class HybridRAGEngine:
                 Already resolved by the caller — this engine does not check settings.
             top_k: Optional override for the number of internal chunks to retrieve.
             history: The conversation so far, oldest first. Gemini gets the latest
-                exchanges; the document search uses only the question.
+                exchanges; a second document search adds the last past questions.
 
         Returns:
             The answer, to iterate for its text.
@@ -325,9 +397,7 @@ class HybridRAGEngine:
         else:
             retriever = self.retriever
 
-        # Retrieval embeds the question with Gemini, so it can fail like the answer call.
-        with _map_gemini_errors():
-            nodes = retriever.retrieve(question)
+        nodes = self._search(retriever, question, history)
 
         documents = number_documents(nodes)
         contents = build_contents(history, build_prompt(question, documents))

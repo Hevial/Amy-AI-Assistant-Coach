@@ -10,10 +10,11 @@ import {
   TraceTitle,
 } from "@/components/ui/trace"
 import type { SourceNode } from "@/lib/api"
+import { groupByFile } from "@/lib/sources"
 
 /**
- * The sources of a finished answer, folded under "Sources (n)": the documents
- * it cites, by number, then the web pages it used.
+ * The sources of a finished answer, folded under "Sources (n)": the files it
+ * cites, each once with the numbers of its sections, then the web pages it used.
  */
 export function AnswerSources({
   documents,
@@ -22,7 +23,8 @@ export function AnswerSources({
   documents: SourceNode[]
   webSources: SourceNode[]
 }) {
-  const count = documents.length + webSources.length
+  const files = groupByFile(documents)
+  const count = files.length + webSources.length
   if (count === 0) return null
 
   return (
@@ -38,14 +40,14 @@ export function AnswerSources({
         </TraceCollapsibleTrigger>
         <TraceCollapsibleContent>
           <ul className="flex flex-col gap-1.5">
-            {documents.map((source) => (
-              <li key={`doc-${source.id}`}>
+            {files.map(({ fileName, ids }) => (
+              <li key={`doc-${fileName}`}>
                 <TraceLine>
                   <TraceIcon>
                     <FileText />
                   </TraceIcon>
                   <TraceTitle>
-                    [{source.id}] {source.file_name ?? source.title}
+                    {ids.map((id) => `[${id}]`).join(" ")} {fileName}
                   </TraceTitle>
                 </TraceLine>
               </li>

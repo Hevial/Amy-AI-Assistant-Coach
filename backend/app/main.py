@@ -238,6 +238,7 @@ def _document_source(document: dict[str, Any]) -> SourceNode:
         id=document.get("number"),
         text=text,
         file_name=document.get("file_name", "Unknown"),
+        section=document.get("section"),
         score=document.get("score"),
         metadata=document.get("metadata", {}),
     )
